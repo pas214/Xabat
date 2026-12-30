@@ -1,4 +1,9 @@
-.env
+﻿.env
 reports.db
+reports.db-*
 __pycache__/
 *.pyc
+
+/target/
+/models/
+*.log

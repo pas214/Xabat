@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: xabat
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: SECURE_CHANNEL_ID
+        sync: false
+      - key: MOD_LOG_CHANNEL_ID
+        sync: false
+      - key: MOD_ROLE_ID
+        sync: false

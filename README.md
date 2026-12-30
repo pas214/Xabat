@@ -1,160 +1,136 @@
-# 🛡️ Xabat
+﻿# Xabat — Predator Reporting & Triage Bot
 
-*A Discord bot that makes reporting predators simple and structured, so it actually gets in front of a human instead of being lost in a DM.*
+Rust single-file bot (`main.rs`), packaged for Render. The original Python implementation is preserved in [`main.py`](./main.py), [`requirements.txt`](./requirements.txt), and [`README.python.md`](./README.python.md).
 
-![License: XESL v1.1](https://img.shields.io/badge/license-XESL_v1.1-bd93f9)
-![Python](https://img.shields.io/badge/python-3.10%2B-8be9fd)
-![discord.py](https://img.shields.io/badge/discord.py-2.x-ff79c6)
-![Status](https://img.shields.io/badge/status-active-46e3b7)
+This repository is packaged to build and run on [Render](https://render.com) as a Docker web
+service with a health check, ONNX Runtime, and the NudeNet `320n` model already wired in. The
+default Blueprint uses Render's Free plan, so pair it with a free uptime monitor to keep it from
+spinning down (see [Keeping the Free instance awake](#keeping-the-free-instance-awake)).
 
-[![Invite Xabat](https://img.shields.io/badge/Invite%20Xabat-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.com/oauth2/authorize?client_id=1534190800462807153&permissions=395673988176&integration_type=0&scope=bot)
+## Deploy on Render
 
-> **If someone is in immediate danger, this bot is not the answer.** Contact local emergency services first. Xabat is a triage tool, not a 911 replacement.
+1. Push this repository to GitHub (files must be at the repository root, not inside an extra
+   subfolder).
+2. In the Render Dashboard, click **New → Blueprint** and connect the repository.
+   Render reads `render.yaml` and creates the `xabat` web service.
+3. Enter values for the required environment variables when prompted:
+   - `BOT_TOKEN`
+   - `SECURE_CHANNEL_ID`
+   - `MOD_LOG_CHANNEL_ID`
+   - `MOD_ROLE_ID`
+4. Add any optional variables (channel IDs, AI scanner config, etc.) on the service's
+   **Environment** tab. See `.env.example` and the table below.
 
-## Table of Contents
-- [What is this thing?](#what-is-this-thing)
-- [What Xabat is (and isn't)](#what-xabat-is-and-isnt)
-- [Features](#features)
-- [Commands](#commands)
-- [Self-hosting](#self-hosting)
-- [Data retention](#data-retention)
-- [License](#license)
-- [Privacy & Terms](#privacy--terms)
-- [Good to know](#good-to-know)
-- [Contributing](#contributing)
+`render.yaml` configures:
+- Docker runtime built from `./Dockerfile`
+- Free web service plan (spins down after 15 minutes without inbound HTTP traffic)
+- Health check at `/` (the bot serves `HTTP 200` on `0.0.0.0:$PORT`)
 
-## What is this thing?
+### Keeping the Free instance awake
 
-Xabat lets people report grooming, sexual abuse, sextortion, child endangerment, rape, and other predatory behavior through a private, guided Discord flow instead of typing it into a public channel or cold-DMing a mod and hoping for the best.
+A Free web service spins down after 15 minutes without inbound HTTP traffic; the Discord gateway
+is outbound, so it does not count. Point a free uptime monitor (for example
+[UptimeRobot](https://uptimerobot.com), which checks every 5 minutes on its free plan) at
+`https://<your-service>.onrender.com/`. The endpoint returns `200` with `Xabat Bot is active!`.
 
-Every report follows the same basic path: submit it, any evidence gets automatically screened, a real moderator reviews it, and the case gets resolved. Nothing explicit reaches a moderator unfiltered, nothing sits around forever, and the reporter decides how much of their identity is attached to it.
+A 5-minute interval is safer than 15 minutes and keeps the service within Render's monthly free
+instance-hour allowance. The first request after a spin-down can take about a minute while Render
+starts the container again.
 
-Xabat isn't law enforcement, a lawyer, or a promise that anything gets prosecuted. It's the on-ramp: a calmer, safer, more organized way to get a report in front of people who can actually do something with it.
+> **Free plan data caveat:** Free services cannot attach a persistent disk. On the Free plan the
+> SQLite database (`/data/reports.db`) is ephemeral and is lost on redeploy, restart, or spin-down.
+> For production use, upgrade to a paid instance (for example `0.5c-512mb`) and add a disk mounted
+> at `/data` in the Render Dashboard or in `render.yaml`:
+>
+> ```yaml
+> plan: 0.5c-512mb
+> disk:
+>   name: xabat-data
+>   mountPath: /data
+>   sizeGB: 1
+> ```
 
-## What Xabat is (and isn't)
+`DB_PATH`, `NUDENET_MODEL_PATH`, `ORT_DYLIB_PATH`, and `PORT` are already set in the Docker image;
+Render overrides `PORT` automatically.
 
-**It is:**
-- A guided reporting flow with attachment screening built into the safety architecture
-- A moderator triage system with an audit trail behind it
-- A private channel for the mod team to keep talking to the reporter
-- Built to fail safe: if the screening layer can't initialize, Xabat doesn't run unprotected
+### What the Docker image contains
 
-**It isn't:**
-- Law enforcement, a courtroom, or a guaranteed outcome
-- A place to upload explicit images or CSAM (Child Sexual Abuse Material): screenshots are screened before they reach a human, and anything flagged is rejected
-- Perfect: the screening layer can miss things, the age-reference data is a screening signal and not a legal ruling, and moderators are still just people
+- Release build of `xabat` (`cargo build --release --locked`)
+- ONNX Runtime `1.32.0` (`libonnxruntime.so`) with `ORT_DYLIB_PATH` set
+- NudeNet `320n.onnx` (from the official `nudenet 3.4.2` PyPI wheel) with `NUDENET_MODEL_PATH` set
+- `ca-certificates`, `libgomp1`, and `libstdc++6` runtime libraries
 
-## Features
+No tokens or secrets are baked into the image. The NudeNet model is fetched at image build time
+from PyPI (review its AGPL-3.0 license before redistributing the image).
 
-- 🚨 **`/report`** commands split by type: grooming, sexual abuse, rape, sextortion, endangerment, or other
-- 🕵️ **Anonymous or named reporting**, reporter's choice
-- 🔍 **Automatic image screening** on every attachment, before it ever reaches a moderator
-- ✅ **Human triage queue**: mods approve or reject each image individually before it becomes case evidence
-- 🧵 **Dedicated case threads**, plus a private conversation thread/DM relay between mods and the reporter
-- 🌍 **Jurisdiction-aware screening flags**: cross-checks reported ages against a large country-by-country age-of-consent reference table, used purely to flag "a human needs to look at this," never as a legal verdict
-- 🧹 **Automatic cleanup**: abandoned upload sessions, rate-limit records, evidence threads, closed cases, and old audit logs all expire on their own schedule
-- ❤️ **`/resources`**: crisis hotlines and support orgs across several countries, sent privately
-- 🐛 **`/system issue`**: routes bug reports to the dev team, with a built-in reply channel
+## Environment variables
 
-## Commands
+| Variable | Required | Default | Notes |
+| --- | --- | --- | --- |
+| `BOT_TOKEN` | yes | — | Discord bot token |
+| `SECURE_CHANNEL_ID` | yes | — | Evidence review channel |
+| `MOD_LOG_CHANNEL_ID` | yes | — | Moderation log channel |
+| `MOD_ROLE_ID` | yes | — | Moderator role ID |
+| `GUILD_ID` | no | `0` | Guild used for slash-command registration / OCR-first default (set it in production) |
+| `ISSUE_CHANNEL_ID` | no | `0` | Issue report channel |
+| `FORUM_CHANNEL_ID` | no | `0` | Report forum channel |
+| `REPLIES_CHANNEL_ID` | no | `0` | Replies channel |
+| `PRESERVE_CHANNEL_ID` | no | `0` | Preservation channel |
+| `QUARANTINE_ROLE_ID` | no | `0` | Auto-created/located if unset |
+| `PLAYBOOK_INVITE_CODE` | no | `AvFcUt43Ar` | Authorized server invite; used to resolve the admin/playbook guild |
+| `PLAYBOOK_GUILD_ID` | no | `0` | Explicit authorized admin/playbook guild ID (overrides invite lookup) |
+| `LOG_RETENTION_DAYS` | no | `30` | Cleanup retention |
+| `PORT` | no | `10000` | Health server port (Render sets this automatically) |
+| `DB_PATH` | no | `reports.db` (image: `/data/reports.db`) | SQLite database path |
+| `NUDENET_MODEL_PATH` | no | `models/320n.onnx` (image: `/app/models/320n.onnx`) | NudeNet model path |
+| `ORT_DYLIB_PATH` | no | `libonnxruntime.so` (image: `/app/lib/libonnxruntime.so`) | ONNX Runtime dynamic library |
+| `AI_SCAN_ENABLED` | no | `true` | Enable AI scanner |
+| `AI_PROVIDER` | no | `openai` | `openai`, `gemini`, `anthropic`, `openrouter`, `groq`, `together`, `fireworks`, `deepseek`, `mistral`, `perplexity`, `cerebras`, `sambanova`, `xai`, `nvidia`, `ollama`, `lmstudio`, `custom` |
+| `AI_PROTOCOL` | no | derived from provider | `openai`, `gemini`, or `anthropic` |
+| `AI_API_KEY` | no | empty | BYOK key |
+| `AI_BASE_URL` | no | provider default | Override API base URL |
+| `AI_MODEL` | no | provider default | Model ID |
+| `AI_SCAN_BATCH_SIZE` | no | `250` | Messages per scan batch |
+| `AI_SCAN_OVERLAP` | no | `25` | Overlap between batches |
+| `AI_SCAN_MAX_CHARS` | no | `32000` | Minimum `4000` |
+| `AI_SCAN_POST_CLEAN` | no | `true` | Clean posts after scan |
+| `AI_SCAN_CHANNEL_ID` | no | `0` | Scan output channel |
+| `AI_SCAN_IGNORED_CHANNELS` | no | empty | Comma-separated channel IDs |
+| `RUST_LOG` | no | `info` | Log filter |
 
-| Command | Who | Does what |
-|---|---|---|
-| `/report grooming` / `sexual_abuse` / `rape` / `sextortion` / `endangerment` / `other` | Anyone | Starts a report of that type |
-| `/resources` | Anyone | Privately shows crisis and support hotlines |
-| `/system issue` | Anyone | Sends a bug report straight to the dev team |
-| `/reply <report_id> <message>` | Admins | Messages a reporter through the bot (they see "the moderation team," not an individual name) |
+## Discord admin & AI configuration
 
-Moderators also get button controls right on each report and image: **Approve & Move**, **Delete (Prohibited)**, **Under Review**, **Resolved**, **False Report**.
+- Administrative `/system` subcommands (`ai_config`, `ocr_first`, `health`, `scan_now`,
+  `check_perms`, `vc_panel`, `invite_stats`) only run inside the authorized server resolved from
+  `PLAYBOOK_INVITE_CODE` (default `AvFcUt43Ar`) or `PLAYBOOK_GUILD_ID`, and only for members with
+  the **Administrator** permission (or the server owner). `/system issue` stays available to users
+  for bug reports.
+- Configure the BYOK AI model at runtime with:
+  `/system ai_config provider:<preset> model_id:<id> base_url:<optional> api_key:<secret>`
+  Use `clear_api_key:true` to remove the stored key. The response never echoes the key.
+- Runtime settings are stored in SQLite and reset on Free-plan restarts/redeploys. For persistence,
+  set `AI_PROVIDER`, `AI_MODEL`, `AI_API_KEY`, and `AI_BASE_URL` in Render's **Environment** tab.
 
-## Self-hosting
+## Notes
 
-### You'll need
-- Python 3.10+
-- A Discord bot application and token
-- The image-screening dependency (`pip install nudenet`): Xabat's safety architecture depends on it, and the bot will not start if it cannot be loaded
+- Reports, evidence metadata, audit logs, and settings live in SQLite at `DB_PATH`. On the Free
+  plan `/data/reports.db` is ephemeral (see the data caveat above); add the `/data` disk on a paid
+  plan to keep them across deploys/restarts.
+- If you outgrow 512 MB RAM on a paid instance, change the plan (for example to `1c-2g`) in the
+  Render Dashboard or in `render.yaml`.
+- Render builds from a Git repository (or a Docker image); it does not accept a zip upload
+  directly. Unzip this archive into a repository and push it first.
+- Enable the required privileged Gateway intents (Message Content, Server Members, etc.) for the
+  bot in the Discord Developer Portal before starting.
+- If the ONNX Runtime library or model is missing, image screening fails closed and the bot uses
+  its OCR fallback instead of forwarding unscreened images.
 
-### Environment variables
+## Local verification
 
-| Variable | Required | What it's for |
-|---|---|---|
-| `BOT_TOKEN` | Yes | Your Discord bot token |
-| `SECURE_CHANNEL_ID` | Yes | Where new reports and image triage land |
-| `MOD_LOG_CHANNEL_ID` | Yes | Status-change audit log channel |
-| `MOD_ROLE_ID` | Yes | Role allowed to act on reports |
-| `GUILD_ID` | Optional | Guild to instantly sync slash commands to (skip it for a slower global sync) |
-| `ISSUE_CHANNEL_ID` | Optional | Where `/system issue` reports land |
-| `FORUM_CHANNEL_ID` | Optional | Forum used for per-case discussion posts |
-| `REPLIES_CHANNEL_ID` | Optional | Forum for mod-to-reporter threads (auto-locked to admins only) |
+```bash
+cargo check
+cargo build --release
+```
 
-### Running it
-
-1. Fork the repository on GitHub.
-2. Clone your fork locally.
-3. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   pip install nudenet
-   ```
-4. Copy `.env.example` to `.env` and fill in your values.
-5. Run the bot:
-   ```bash
-   python bot.py
-   ```
-
-Originally deployed on **Render**, with a small built-in Flask endpoint so free-tier health checks don't spin the bot down.
-
-## Data retention
-
-Nothing sensitive sticks around longer than it has to:
-
-| Data | Kept for |
-|---|---|
-| Incomplete upload sessions | 10 minutes idle, or 1 hour max |
-| Rate-limit records | About 24 hours |
-| Evidence threads | About 120 days |
-| Closed cases (Resolved / False Report) | About 180 days |
-| Audit log entries | About 365 days |
-
-Full details live in the [Privacy Policy](./legal/privacy.html).
-
-## License
-
-Xabat ships under the **Xabat Ethical Source License (XESL) v1.1**, a custom source-available license loosely inspired by AGPLv3 concepts, but its own thing (not the AGPL, not FSF-affiliated).
-
-Short version:
-- Use, study, modify, self-host, and redistribute it freely
-- Distribute a modified version? It stays under XESL, and you say what you changed
-- Publicly host a modified version? Your users get access to that version's source
-- The safety mechanisms (image screening, retention limits, access controls) are part of the license: stripping or weakening them is not what XESL is for
-- Using Xabat to facilitate grooming, CSAM, or anything it exists to stop falls outside what the license permits
-
-If the image-screening layer can't load, Xabat won't run unprotected. That's a design choice, not a footnote.
-
-Full text: [`LICENSE`](./LICENSE)
-
-## Privacy & Terms
-
-- 📄 [Privacy Policy](./legal/privacy.html): what's collected, how long it's kept, who can see it
-- 📄 [Terms of Service](./legal/tos.html): acceptable use, what Xabat is and isn't, moderation actions
-
-## Good to know
-
-- **Is this instead of calling the police?** No. If someone's in immediate danger, contact local emergency services first.
-- **Is "anonymous" really anonymous?** Your name is hidden from moderators, but your Discord account is still linked internally so the bot can manage your case and reach you. Details in the Privacy Policy.
-- **What if I upload something explicit by accident?** It gets screened and rejected before any moderator sees it.
-- **What happens with false reports?** A moderator can close it as False Report, which also removes the case's public discussion post.
-
-## Contributing
-
-Built and maintained solo by **skywalker14017**, with a separate team handling day-to-day report triage. Contributions are welcome under XESL, especially bug fixes, accessibility, and safety improvements, though anything touching evidence handling or the screening pipeline gets extra scrutiny before it's merged.
-
-## Questions or bugs?
-
-Run `/system issue` in Discord. It goes to a channel the dev team actually watches, and replies come back to you through the bot.
-
-Prefer to reach out directly? You can contact the maintainer on Discord at `skywalker_1401`.
-
----
-
-*Reporting something awful shouldn't be complicated. Stay safe out there.*
+Rust `1.92+` is required (the pinned `ort 2.0.0-rc.15` crate has MSRV 1.92). Running locally
+also requires ONNX Runtime and the NudeNet model at `ORT_DYLIB_PATH` / `NUDENET_MODEL_PATH`.
